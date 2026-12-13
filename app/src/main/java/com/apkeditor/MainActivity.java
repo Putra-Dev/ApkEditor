@@ -16,11 +16,13 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
@@ -54,6 +56,7 @@ public class MainActivity extends Activity {
     private TextView tvApkTitle, tvApkSub, tvApkAction, tvIconSub, tvIconReset, tvLog;
     private EditText edPkg, edLabel;
     private Switch swAds;
+    private LinearLayout conflictBox;
     private Button btnRun;
     private ProgressBar progress;
     private final SpannableStringBuilder logText = new SpannableStringBuilder();
@@ -84,7 +87,7 @@ public class MainActivity extends Activity {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.BOTTOM);
         head.addView(text("APK Editor", 26, cInk, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView ver = text("v1.1", 12, cMuted, false);
+        TextView ver = text("v1.2", 12, cMuted, false);
         ver.setTypeface(Typeface.MONOSPACE);
         head.addView(ver);
         root.addView(head);
@@ -122,6 +125,20 @@ public class MainActivity extends Activity {
         root.addView(field("Nama aplikasi", edLabel), lp(-1, -2, 12));
         edPkg = input(true);
         root.addView(field("Package", edPkg), lp(-1, -2, 12));
+        conflictBox = column();
+        conflictBox.setVisibility(View.GONE);
+        conflictBox.addView(text("Package ini sudah terpasang di HP dengan tanda tangan berbeda. Hasil edit tidak bisa dipasang sebelum aplikasi itu di-uninstall, atau ganti package di atas.", 12, cAccent, false));
+        TextView uninstall = text("Uninstall yang terpasang", 13, cAccent, true);
+        uninstall.setPadding(0, dp(10), dp(8), dp(4));
+        uninstall.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_DELETE,
+                Uri.parse("package:" + edPkg.getText().toString().trim()))));
+        conflictBox.addView(uninstall);
+        root.addView(conflictBox, lp(-1, -2, 8));
+        edPkg.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b2, int d) { }
+            @Override public void onTextChanged(CharSequence c, int a, int b2, int d) { }
+            @Override public void afterTextChanged(Editable e) { updateConflict(); }
+        });
 
         // 03 Ikon
         root.addView(divider(), lp(-1, 1, 22));
@@ -197,6 +214,26 @@ public class MainActivity extends Activity {
     }
 
     // ---------- alur ----------
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (edPkg != null) updateConflict();
+    }
+
+    private boolean isInstalled(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    private void updateConflict() {
+        String p = edPkg.getText().toString().trim();
+        conflictBox.setVisibility(!p.isEmpty() && isInstalled(p) ? View.VISIBLE : View.GONE);
+    }
 
     private void pick(int req, String mime) {
         if (busy) return;
@@ -324,6 +361,10 @@ public class MainActivity extends Activity {
         logText.clear();
         logText.clearSpans();
         tvLog.setText(logText);
+        String target = pkg.isEmpty() ? apkPackage : pkg;
+        if (target != null && isInstalled(target)) {
+            log("! Package " + target + " sudah terpasang dengan tanda tangan lain. Uninstall dulu atau ganti package, kalau tidak hasilnya gagal dipasang.");
+        }
         new Thread(() -> {
             try {
                 File out = new File(getCacheDir(), "out.apk");

@@ -4,16 +4,23 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.regex.Pattern;
 import java.util.zip.Adler32;
 
 /**
  * Menetralkan fungsi load/show iklan di file DEX langsung (in-place, ukuran file tetap).
  * Hanya menyentuh method void/boolean di kelas API publik SDK iklan; konstruktor tidak diubah.
+ * Tata letak DEX diperiksa sebelum dan sesudah patch; jika tidak konsisten, patch dibatalkan.
  */
 public final class DexPatcher {
     public static final class Stats {
         public int classes, methods;
+    }
+
+    private interface MethodVisitor {
+        void visit(int classDef, int methodIdx, int codeOff);
     }
 
     private static final String[] AD_PREFIXES = {
@@ -60,35 +67,31 @@ public final class DexPatcher {
     }
 
     public Stats patchAds() throws Exception {
-        Stats st = new Stats();
-        for (int c = 0; c < classDefsSize; c++) {
-            int cd = classDefsOff + c * 32;
-            if (!isAdClass(typeDesc(b.getInt(cd)))) continue;
-            int dataOff = b.getInt(cd + 24);
-            if (dataOff == 0) continue;
-            int[] p = {dataOff};
-            int sf = uleb(p), inf = uleb(p), dm = uleb(p), vm = uleb(p);
-            for (int i = 0; i < sf + inf; i++) {
-                uleb(p);
-                uleb(p);
+        verifyLayout();
+
+        // code_item yang dipakai bersama beberapa method tidak disentuh
+        final HashMap<Integer, Integer> refs = new HashMap<>();
+        eachMethod(false, (c, m, code) -> {
+            if (code != 0) {
+                Integer n = refs.get(code);
+                refs.put(code, n == null ? 1 : n + 1);
             }
-            boolean touched = false;
-            for (int pass = 0; pass < 2; pass++) {
-                int n = pass == 0 ? dm : vm;
-                int idx = 0;
-                for (int i = 0; i < n; i++) {
-                    idx += uleb(p);
-                    uleb(p);
-                    int code = uleb(p);
-                    if (code != 0 && stub(idx, code)) {
-                        st.methods++;
-                        touched = true;
-                    }
-                }
+        });
+
+        final Stats st = new Stats();
+        final HashSet<Integer> touched = new HashSet<>();
+        eachMethod(true, (c, m, code) -> {
+            if (code != 0 && refs.get(code) == 1 && stub(m, code)) {
+                st.methods++;
+                touched.add(c);
             }
-            if (touched) st.classes++;
+        });
+        st.classes = touched.size();
+
+        if (st.methods > 0) {
+            verifyLayout();
+            fixHeader();
         }
-        if (st.methods > 0) fixHeader();
         return st;
     }
 
@@ -120,33 +123,9 @@ public final class DexPatcher {
         String ret = typeDesc(b.getInt(protoIdsOff + proto * 12 + 4));
         boolean isVoid = ret.equals("V");
         if (!isVoid && !ret.equals("Z")) return false;
-        if (codeOff < 0 || codeOff + 16 > d.length) return false;
 
-        int regs = b.getShort(codeOff) & 0xffff;
-        int ins = b.getShort(codeOff + 2) & 0xffff;
-        int tries = b.getShort(codeOff + 6) & 0xffff;
-        int insns = b.getInt(codeOff + 12);
-        if (insns < 0) return false;
-
-        long end = (long) codeOff + 16 + 2L * insns;
-        if (tries != 0) {
-            if ((insns & 1) != 0) end += 2;
-            end += 8L * tries;
-            if (end >= d.length) return false;
-            int[] p = {(int) end};
-            int n = uleb(p);
-            for (int i = 0; i < n; i++) {
-                int sz = sleb(p);
-                int cnt = Math.abs(sz);
-                for (int j = 0; j < cnt; j++) {
-                    uleb(p);
-                    uleb(p);
-                }
-                if (sz <= 0) uleb(p);
-            }
-            end = p[0];
-        }
-        if (end > d.length) return false;
+        long end = codeEnd(codeOff);
+        if (end < 0) return false;
         int oldLen = (int) (end - codeOff);
         // Ujung item baru harus jatuh di batas sejajar-4 yang sama dengan item lama.
         // Panjang ganjil dengan ujung (mod 4) == 1 tidak bisa dipenuhi tanpa memperbesar item: lewati.
@@ -155,6 +134,8 @@ public final class DexPatcher {
         int stubLen = isVoid ? 1 : 2;
         if (newInsns < stubLen) return false;
 
+        int regs = b.getShort(codeOff) & 0xffff;
+        int ins = b.getShort(codeOff + 2) & 0xffff;
         if (!isVoid && regs <= ins) {
             regs = ins + 1;
             if (regs > 0xffff) return false;
@@ -171,6 +152,97 @@ public final class DexPatcher {
             b.putShort(codeOff + 18, (short) 0x000f);
         }
         return true;
+    }
+
+    /** Ujung (offset) code_item yang dimulai di off, atau -1 kalau tidak masuk akal. */
+    private long codeEnd(int off) {
+        if (off < 0 || (long) off + 16 > d.length) return -1;
+        int tries = b.getShort(off + 6) & 0xffff;
+        int insns = b.getInt(off + 12);
+        if (insns < 0) return -1;
+        long end = (long) off + 16 + 2L * insns;
+        if (tries != 0) {
+            if ((insns & 1) != 0) end += 2;
+            end += 8L * tries;
+            if (end >= d.length) return -1;
+            int[] p = {(int) end};
+            int n = uleb(p);
+            for (int i = 0; i < n; i++) {
+                int sz = sleb(p);
+                int cnt = Math.abs(sz);
+                for (int j = 0; j < cnt; j++) {
+                    uleb(p);
+                    uleb(p);
+                }
+                if (sz <= 0) uleb(p);
+            }
+            end = p[0];
+        }
+        return end <= d.length ? end : -1;
+    }
+
+    // ---------- pemeriksaan tata letak (meniru urutan pemeriksaan verifier DEX) ----------
+
+    private void verifyLayout() {
+        int mapOff = b.getInt(52);
+        if (mapOff <= 0 || (long) mapOff + 4 > d.length) throw new IllegalStateException("map_list tidak valid");
+        int n = b.getInt(mapOff);
+        int codeStart = -1, codeCount = 0, next = d.length;
+        for (int i = 0; i < n; i++) {
+            int o = mapOff + 4 + i * 12;
+            if ((b.getShort(o) & 0xffff) == 0x2001) {
+                codeCount = b.getInt(o + 4);
+                codeStart = b.getInt(o + 8);
+                next = i + 1 < n ? b.getInt(o + 12 + 8) : d.length;
+            }
+        }
+        if (codeStart < 0) return;
+
+        final HashSet<Integer> starts = new HashSet<>();
+        int p = codeStart;
+        for (int i = 0; i < codeCount; i++) {
+            int q = (p + 3) & ~3;
+            for (int k = p; k < q; k++) {
+                if (d[k] != 0) throw new IllegalStateException("padding code_item tidak nol @" + k);
+            }
+            long end = codeEnd(q);
+            if (end < 0) throw new IllegalStateException("code_item rusak @" + q);
+            starts.add(q);
+            p = (int) end;
+        }
+        for (int k = p; k < next; k++) {
+            if (d[k] != 0) throw new IllegalStateException("sisa data setelah code_item tidak nol @" + k);
+        }
+        final int[] bad = {-1};
+        eachMethod(false, (c, m, code) -> {
+            if (code != 0 && !starts.contains(code)) bad[0] = code;
+        });
+        if (bad[0] >= 0) throw new IllegalStateException("code_off tidak cocok dengan item code @" + bad[0]);
+    }
+
+    private void eachMethod(boolean adOnly, MethodVisitor v) {
+        for (int c = 0; c < classDefsSize; c++) {
+            int cd = classDefsOff + c * 32;
+            if (adOnly && !isAdClass(typeDesc(b.getInt(cd)))) continue;
+            int dataOff = b.getInt(cd + 24);
+            if (dataOff == 0) continue;
+            int[] p = {dataOff};
+            int sf = uleb(p), inf = uleb(p), dm = uleb(p), vm = uleb(p);
+            for (int i = 0; i < sf + inf; i++) {
+                uleb(p);
+                uleb(p);
+            }
+            for (int pass = 0; pass < 2; pass++) {
+                int n = pass == 0 ? dm : vm;
+                int idx = 0;
+                for (int i = 0; i < n; i++) {
+                    idx += uleb(p);
+                    uleb(p);
+                    int code = uleb(p);
+                    v.visit(c, idx, code);
+                }
+            }
+        }
     }
 
     private void fixHeader() throws Exception {

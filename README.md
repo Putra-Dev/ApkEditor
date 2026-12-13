@@ -19,7 +19,11 @@ Lewat web GitHub: extract zip, buka repo → *Add file* → *Upload files*, sere
 Pilih APK → isi nama/package baru (opsional) → pilih ikon (opsional) → aktifkan *Hapus iklan* bila perlu → Proses & simpan → pasang hasilnya dari file manager.
 Hasil ditandatangani dengan kunci milik aplikasi ini, jadi aplikasi asli dengan tanda tangan berbeda harus di-uninstall dulu.
 
+## Kalau hasil edit gagal dipasang
+- Pesan *paket bertentangan / tidak terinstal*: aplikasi asli masih terpasang dengan tanda tangan lain. Uninstall dulu (ada tombolnya di bawah kolom package), atau ganti package.
+- Pesan *parse error / paket tidak valid*: lihat log, lalu coba ulang tanpa *Hapus iklan* untuk memastikan fitur mana penyebabnya.
+
 ## Batasan
 - Ikon: hanya PNG/WebP bernama `ic_launcher*`; ikon vector atau resource yang diacak namanya tidak terdeteksi.
 - Package: hanya manifest yang diubah; aplikasi yang memeriksa nama package/tanda tangan sendiri atau memakai login Google bisa gagal jalan.
-- Hapus iklan: menetralkan method `load*`/`show*` pada API publik SDK iklan yang dikenal (AdMob, Meta, AppLovin, Unity, IronSource, dll). Banner kosong tetap memakan ruang; iklan reward tidak memberi hadiah; kode iklan buatan sendiri di aplikasi tidak tersentuh.
+- Hapus iklan: tata letak DEX diperiksa sebelum dan sesudah patch; kalau tidak konsisten, file DEX itu dilewati dan log memberi tahu. Menetralkan method `load*`/`show*` pada API publik SDK iklan yang dikenal (AdMob, Meta, AppLovin, Unity, IronSource, dll). Banner kosong tetap memakan ruang; iklan reward tidak memberi hadiah; kode iklan buatan sendiri di aplikasi tidak tersentuh.
