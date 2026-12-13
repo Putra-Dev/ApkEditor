@@ -17,8 +17,11 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 public final class ApkEditor {
+    private static final Pattern DEX = Pattern.compile("classes\\d*\\.dex");
+
     private ApkEditor() {}
 
     public static String readPackage(File apk) {
@@ -31,7 +34,7 @@ public final class ApkEditor {
 
     /** Mengembalikan package akhir. pkg/label kosong = tidak diubah; icon null = tidak diubah. */
     public static String edit(Context ctx, File input, File output, String pkg, String label,
-                              File icon, Consumer<String> log) throws Exception {
+                              File icon, boolean removeAds, Consumer<String> log) throws Exception {
         final ZipRewriter rw = new ZipRewriter(input);
         AxmlPatcher ax = new AxmlPatcher(rw.read("AndroidManifest.xml"));
         String oldPkg = ax.packageName();
@@ -47,7 +50,7 @@ public final class ApkEditor {
         }
         if (!label.isEmpty()) {
             if (ax.setLabel(label) == 0) {
-                log.accept("Peringatan: atribut label tidak ditemukan di manifest");
+                log.accept("! Atribut label tidak ditemukan di manifest");
             } else {
                 changed = true;
                 log.accept("Nama aplikasi diganti: " + label);
@@ -58,11 +61,16 @@ public final class ApkEditor {
         final Bitmap bmp = icon == null ? null : BitmapFactory.decodeFile(icon.getPath());
         if (icon != null && bmp == null) throw new IOException("Gambar ikon tidak bisa dibaca");
         final int[] iconCount = {0};
+        final int[] adStats = {0, 0};
 
         File unsigned = new File(ctx.getCacheDir(), "unsigned.apk");
         log.accept("Menulis ulang APK...");
         rw.rewrite(unsigned, e -> isSignature(e.name), e -> {
             if (newManifest != null && e.name.equals("AndroidManifest.xml")) return newManifest;
+            if (removeAds && DEX.matcher(e.name).matches()) {
+                byte[] r = patchDex(rw.read(e.name), e.name, log, adStats);
+                if (r != null) return r;
+            }
             if (bmp != null) {
                 int kind = iconKind(e.name);
                 if (kind >= 0) {
@@ -78,7 +86,12 @@ public final class ApkEditor {
         if (bmp != null) {
             log.accept(iconCount[0] > 0
                     ? "Ikon diganti di " + iconCount[0] + " file"
-                    : "Peringatan: file ikon (ic_launcher*) tidak ditemukan, ikon tidak berubah");
+                    : "! File ikon (ic_launcher*) tidak ditemukan, ikon tidak berubah");
+        }
+        if (removeAds) {
+            log.accept(adStats[0] > 0
+                    ? "Iklan: " + adStats[0] + " method di " + adStats[1] + " kelas dinetralkan"
+                    : "! Tidak ada SDK iklan yang dikenal ditemukan di DEX");
         }
 
         log.accept("Menandatangani...");
@@ -86,6 +99,21 @@ public final class ApkEditor {
         unsigned.delete();
         log.accept("Selesai.");
         return finalPkg;
+    }
+
+    private static byte[] patchDex(byte[] dex, String name, Consumer<String> log, int[] total) {
+        try {
+            DexPatcher p = new DexPatcher(dex);
+            DexPatcher.Stats s = p.patchAds();
+            if (s.methods == 0) return null;
+            total[0] += s.methods;
+            total[1] += s.classes;
+            log.accept(name + ": " + s.methods + " method dinetralkan");
+            return p.bytes();
+        } catch (Exception ex) {
+            log.accept("! " + name + " dilewati: " + ex.getMessage());
+            return null;
+        }
     }
 
     private static boolean isSignature(String n) {
